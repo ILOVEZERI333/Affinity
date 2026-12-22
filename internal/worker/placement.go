@@ -97,7 +97,12 @@ type Placer struct {
 	push     func(ctx context.Context, raftAddr string, req handoffRequest) error
 	interval time.Duration
 
-	pushed map[string]pushedState // node ID -> last successfully pushed set
+	pushed         map[string]pushedState // node ID -> last successfully pushed set
+	prevMembers    map[string]string      // member set from the previous reconcile on this leader
+	prevOwners     map[string]string      // target -> owner from the previous reconcile on this leader
+	hadPrevLeader  bool
+	pendingTrigger string    // active rebalance trigger awaiting all handoffs to succeed
+	pendingStart   time.Time // start time of pendingTrigger
 
 	// Metrics is replaced by the worker's shared instruments.
 	Metrics *metrics.M
@@ -164,7 +169,15 @@ func (p *Placer) Reconcile(ctx context.Context) {
 		// Only the leader writes placement. Forget what we pushed so that if we
 		// become leader later we re-send everything instead of trusting stale
 		// bookkeeping.
+		for oldNode := range p.prevMembers {
+			p.Metrics.RingTargetsAssigned.DeleteLabelValues(oldNode)
+		}
 		p.pushed = map[string]pushedState{}
+		p.prevMembers = nil
+		p.prevOwners = nil
+		p.hadPrevLeader = false
+		p.pendingTrigger = ""
+		p.pendingStart = time.Time{}
 		p.mu.Lock()
 		p.handoffs = map[string]HandoffRecord{}
 		p.mu.Unlock()
@@ -172,8 +185,30 @@ func (p *Placer) Reconcile(ctx context.Context) {
 		return
 	}
 
+	rebalStart := time.Now()
 	members := p.raft.Members()
 	p.syncRing(members)
+
+	trigger := ""
+	if p.hadPrevLeader && !sameMemberIDs(p.prevMembers, members) {
+		switch {
+		case len(members) > len(p.prevMembers):
+			trigger = "join"
+		case len(members) < len(p.prevMembers):
+			trigger = "leave"
+		default:
+			trigger = "membership_change"
+		}
+	} else if !p.hadPrevLeader && len(p.raft.OwnerNodes()) > 0 {
+		trigger = "failover"
+	}
+	// A change that arrives before the previous one converged is part of the
+	// same rebalance (leader death is a failover, then the dead voter's
+	// eviction), so the first trigger and start time win.
+	if trigger != "" && p.pendingTrigger == "" {
+		p.pendingTrigger = trigger
+		p.pendingStart = rebalStart
+	}
 
 	targets, err := p.targets()
 	if err != nil {
@@ -184,6 +219,38 @@ func (p *Placer) Reconcile(ctx context.Context) {
 	}
 
 	desired := p.ring.Assign(targets)
+	newOwners := make(map[string]string, len(targets))
+	for node, ts := range desired {
+		p.Metrics.RingTargetsAssigned.WithLabelValues(node).Set(float64(len(ts)))
+		for _, t := range ts {
+			newOwners[t] = node
+		}
+	}
+	for oldNode := range p.prevMembers {
+		if _, ok := desired[oldNode]; !ok {
+			p.Metrics.RingTargetsAssigned.DeleteLabelValues(oldNode)
+		}
+	}
+
+	baseline := p.prevOwners
+	if baseline == nil {
+		baseline = p.raft.Owners()
+	}
+	if trigger != "" && len(baseline) > 0 {
+		moved := 0
+		for target, oldOwner := range baseline {
+			if newOwner, ok := newOwners[target]; !ok || newOwner != oldOwner {
+				moved++
+			}
+		}
+		if moved > 0 {
+			p.Metrics.RingTargetsMoved.WithLabelValues(p.pendingTrigger).Add(float64(moved))
+		}
+	}
+	p.prevMembers = members
+	p.prevOwners = newOwners
+	p.hadPrevLeader = true
+
 	epoch := p.raft.Epoch()
 	if epoch != p.lastEpoch {
 		if p.lastEpoch != 0 {
@@ -256,9 +323,29 @@ func (p *Placer) Reconcile(ctx context.Context) {
 	if !allDropped {
 		return
 	}
+	allPushed := true
 	for _, node := range growing {
-		p.pushTo(ctx, node, members[node], epoch, desired[node])
+		if !p.pushTo(ctx, node, members[node], epoch, desired[node]) {
+			allPushed = false
+		}
 	}
+	if allPushed && p.pendingTrigger != "" {
+		p.Metrics.RebalanceDuration.WithLabelValues(p.pendingTrigger).Observe(time.Since(p.pendingStart).Seconds())
+		p.pendingTrigger = ""
+		p.pendingStart = time.Time{}
+	}
+}
+
+func sameMemberIDs(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for id := range a {
+		if _, ok := b[id]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *Placer) pushTo(ctx context.Context, node, raftAddr string, epoch uint64, targets []string) bool {

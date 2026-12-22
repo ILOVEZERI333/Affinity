@@ -24,6 +24,7 @@ type Config struct {
 	BindAddr         string // Raft transport listen address
 	AdvertiseAddr    string // stable address peers use to reach this node's Raft transport
 	APIBindAddr      string // peer API (join/handoff) listen address
+	MetricsAddr      string // isolated Prometheus /metrics listen address
 	PeerAddrs        []string
 	Bootstrap        bool // true for pod ordinal 0 only
 	DataDir          string
@@ -59,6 +60,7 @@ func loadConfig() Config {
 		BindAddr:         bindAddr,
 		AdvertiseAddr:    getenv("ADVERTISE_ADDR", advertiseAddrFor(nodeID, bindAddr, peers)),
 		APIBindAddr:      getenv("API_BIND_ADDR", ":7947"),
+		MetricsAddr:      getenv("METRICS_ADDR", ":9090"),
 		PeerAddrs:        peers,
 		Bootstrap:        bootstrapFromEnv(),
 		DataDir:          getenv("DATA_DIR", "/data/raft"),
@@ -85,6 +87,13 @@ func advertiseAddrFor(nodeID, bindAddr string, peers []string) string {
 		return bindAddr
 	}
 	return net.JoinHostPort("localhost", port)
+}
+
+// metricsHandler isolates Prometheus scrapes on a dedicated port.
+func metricsHandler(h http.Handler) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", h)
+	return mux
 }
 
 // fatal logs a startup error and exits.
@@ -192,6 +201,7 @@ func main() {
 			slog.Error("raft shutdown failed", "action", "shutdown", "status", "error", "error", err)
 		}
 	}()
+	raftNode.SetMetrics(m)
 
 	// The ring starts empty: on the leader, the placer fills it from the Raft
 	// voters each tick. Followers never consult it.
@@ -241,6 +251,24 @@ func main() {
 	go func() {
 		<-ctx.Done()
 		_ = healthSrv.Close()
+	}()
+
+	// Isolated Prometheus metrics server so scrapes stay off the main data path.
+	metricsSrv := &http.Server{
+		Addr:              cfg.MetricsAddr,
+		Handler:           metricsHandler(m.Handler()),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	go func() {
+		if err := metricsSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			// Do not tear down Raft or scraping if only the optional dedicated
+			// metrics port fails to bind; the health port still serves /metrics.
+			slog.Error("metrics server failed", "action", "serve", "status", "error", "error", err)
+		}
+	}()
+	go func() {
+		<-ctx.Done()
+		_ = metricsSrv.Close()
 	}()
 
 	go engine.Run(ctx, cfg.SyncInterval)

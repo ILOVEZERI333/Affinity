@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -256,6 +257,7 @@ func (e *Engine) pollTarget(ctx context.Context, target string) error {
 		}
 		if state == StateDelivered {
 			// Our view of the mark lagged: it was already delivered.
+			e.Metrics.WebhookEvents.WithLabelValues("deduped").Inc()
 			continue
 		}
 		if !e.owns(target) {
@@ -263,8 +265,10 @@ func (e *Engine) pollTarget(ctx context.Context, target string) error {
 		}
 		if err := e.PostToWebhook(ctx, ch); err != nil {
 			e.Metrics.WebhookFailures.WithLabelValues(target).Inc()
+			e.Metrics.WebhookEvents.WithLabelValues("retried").Inc()
 			return fmt.Errorf("webhook ch.%s (stays pending): %w", ch.Number, err)
 		}
+		e.Metrics.WebhookEvents.WithLabelValues("delivered").Inc()
 		e.Metrics.ReleaseToWebhook.WithLabelValues(target).Observe(e.now().Sub(ch.Seen).Seconds())
 		if err := e.ack(ctx, ch); err != nil {
 			return &outboxError{fmt.Errorf("ack ch.%s: %w", ch.Number, err)}
@@ -412,14 +416,41 @@ func (e *Engine) PostToWebhook(ctx context.Context, ch Chapter) error {
 	// Discord ignores this; a receiver that dedupes can use it to make a repeat
 	// POST (after a timeout we could not resolve) a no-op.
 	req.Header.Set("Idempotency-Key", ch.Target+":"+ch.Number)
+	start := time.Now()
 	resp, err := e.HTTPClient.Do(req)
+	elapsed := time.Since(start).Seconds()
 	if err != nil {
+		statusClass := "5xx"
+		if isTimeoutError(err) {
+			statusClass = "timeout"
+		}
+		e.Metrics.WebhookDeliveryDuration.WithLabelValues(statusClass).Observe(elapsed)
 		return err
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+	e.Metrics.WebhookDeliveryDuration.WithLabelValues(httpStatusClass(resp.StatusCode)).Observe(elapsed)
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return fmt.Errorf("webhook returned %s", resp.Status)
 	}
 	return nil
+}
+
+func isTimeoutError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+func httpStatusClass(code int) string {
+	switch {
+	case code >= 200 && code <= 299:
+		return "2xx"
+	case code >= 400 && code <= 499:
+		return "4xx"
+	default:
+		return "5xx"
+	}
 }
