@@ -24,9 +24,9 @@ type M struct {
 	ProbeFailures    prometheus.Gauge // consecutive failures of the synthetic probe
 
 	RaftLeaderChanges       *prometheus.CounterVec   // node_id
-	RebalanceDuration       *prometheus.HistogramVec // trigger: join, leave, failover
+	RebalanceDuration       *prometheus.HistogramVec // trigger: join, leave, failover, membership_change
 	RingTargetsAssigned     *prometheus.GaugeVec     // worker_id
-	RingTargetsMoved        *prometheus.CounterVec   // reason: join, leave, failover
+	RingTargetsMoved        *prometheus.CounterVec   // reason: join, leave, failover, membership_change
 	WebhookDeliveryDuration *prometheus.HistogramVec // status_class: 2xx, 4xx, 5xx, timeout
 	WebhookEvents           *prometheus.CounterVec   // outcome: delivered, retried, dropped, deduped
 }

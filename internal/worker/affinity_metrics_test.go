@@ -175,3 +175,84 @@ func TestPlacerUsesRaftOwnersBaselineOnFailoverAndDeletesGaugesOnLoss(t *testing
 		}
 	}
 }
+
+func TestLeaderKillIsRecordedAsFailoverThroughDeadVoterEviction(t *testing.T) {
+	ports := freePorts(t, 3)
+	ids := []string{"w-0", "w-1", "w-2"}
+	nodes := make([]*testNode, 3)
+	for i := range nodes {
+		nodes[i] = startNode(t, ids[i], ports[i], t.TempDir(), i == 0)
+	}
+	t.Cleanup(func() {
+		for _, n := range nodes {
+			if n != nil {
+				n.stop()
+			}
+		}
+	})
+	eventually(t, 10*time.Second, "w-0 leader", nodes[0].raft.IsLeader)
+	peers := []string{nodes[0].addr, nodes[1].addr, nodes[2].addr}
+	joinRetry(t, peers, ids[1], nodes[1].addr)
+	joinRetry(t, peers, ids[2], nodes[2].addr)
+
+	targets := make([]string, 12)
+	for i := range targets {
+		targets[i] = fmt.Sprintf("series-%d", i)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	byNode := map[*testNode]*metrics.M{}
+	for _, n := range nodes {
+		p := NewPlacer(n.raft, n.ring, func() ([]string, error) { return targets, nil })
+		p.interval = 50 * time.Millisecond
+		p.Metrics = metrics.New("test", n.id)
+		byNode[n] = p.Metrics
+		go p.Run(ctx)
+	}
+	eventually(t, 10*time.Second, "initial placement replicated", func() bool {
+		for _, n := range nodes {
+			if len(n.raft.Owners()) != len(targets) {
+				return false
+			}
+		}
+		return ownedOnce(nodes, targets)
+	})
+
+	orphaned := 0
+	for _, owner := range nodes[0].raft.Owners() {
+		if owner == ids[0] {
+			orphaned++
+		}
+	}
+	if orphaned == 0 {
+		t.Fatal("leader owns no targets; test cannot observe any movement")
+	}
+	nodes[0].stop()
+	nodes[0] = nil
+
+	var m *metrics.M
+	eventually(t, 10*time.Second, "new leader elected", func() bool {
+		for _, n := range nodes {
+			if n != nil && n.raft.IsLeader() {
+				m = byNode[n]
+				return true
+			}
+		}
+		return false
+	})
+	observed := func(trigger string) uint64 {
+		_, _, c := gatherMetricValue(t, m, "affinity_rebalance_duration_seconds", map[string]string{"trigger": trigger})
+		return c
+	}
+	eventually(t, 15*time.Second, "rebalance duration observed", func() bool {
+		return observed("failover")+observed("leave") > 0
+	})
+
+	if f, l := observed("failover"), observed("leave"); f != 1 || l != 0 {
+		t.Fatalf("observations: failover=%d leave=%d, want 1 and 0", f, l)
+	}
+	moved, _, _ := gatherMetricValue(t, m, "affinity_ring_targets_moved_total", map[string]string{"reason": "failover"})
+	if moved != float64(orphaned) {
+		t.Fatalf("failover moved = %v, want %d", moved, orphaned)
+	}
+}

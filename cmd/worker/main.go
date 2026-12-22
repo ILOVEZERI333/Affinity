@@ -259,19 +259,11 @@ func main() {
 		Handler:           metricsHandler(m.Handler()),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	metricsErr := make(chan error, 1)
 	go func() {
 		if err := metricsSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			metricsErr <- err
-		}
-	}()
-	go func() {
-		select {
-		case err := <-metricsErr:
 			// Do not tear down Raft or scraping if only the optional dedicated
-			// metrics port fails to bind; :8080/metrics remains available.
+			// metrics port fails to bind; the health port still serves /metrics.
 			slog.Error("metrics server failed", "action", "serve", "status", "error", "error", err)
-		case <-ctx.Done():
 		}
 	}()
 	go func() {

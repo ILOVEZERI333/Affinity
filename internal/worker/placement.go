@@ -202,7 +202,10 @@ func (p *Placer) Reconcile(ctx context.Context) {
 	} else if !p.hadPrevLeader && len(p.raft.OwnerNodes()) > 0 {
 		trigger = "failover"
 	}
-	if trigger != "" {
+	// A change that arrives before the previous one converged is part of the
+	// same rebalance (leader death is a failover, then the dead voter's
+	// eviction), so the first trigger and start time win.
+	if trigger != "" && p.pendingTrigger == "" {
 		p.pendingTrigger = trigger
 		p.pendingStart = rebalStart
 	}
@@ -241,7 +244,7 @@ func (p *Placer) Reconcile(ctx context.Context) {
 			}
 		}
 		if moved > 0 {
-			p.Metrics.RingTargetsMoved.WithLabelValues(trigger).Add(float64(moved))
+			p.Metrics.RingTargetsMoved.WithLabelValues(p.pendingTrigger).Add(float64(moved))
 		}
 	}
 	p.prevMembers = members
