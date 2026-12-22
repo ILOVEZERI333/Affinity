@@ -97,7 +97,10 @@ type Placer struct {
 	push     func(ctx context.Context, raftAddr string, req handoffRequest) error
 	interval time.Duration
 
-	pushed map[string]pushedState // node ID -> last successfully pushed set
+	pushed        map[string]pushedState // node ID -> last successfully pushed set
+	prevMembers   map[string]string      // member set from the previous reconcile on this leader
+	prevOwners    map[string]string      // target -> owner from the previous reconcile on this leader
+	hadPrevLeader bool
 
 	// Metrics is replaced by the worker's shared instruments.
 	Metrics *metrics.M
@@ -165,6 +168,9 @@ func (p *Placer) Reconcile(ctx context.Context) {
 		// become leader later we re-send everything instead of trusting stale
 		// bookkeeping.
 		p.pushed = map[string]pushedState{}
+		p.prevMembers = nil
+		p.prevOwners = nil
+		p.hadPrevLeader = false
 		p.mu.Lock()
 		p.handoffs = map[string]HandoffRecord{}
 		p.mu.Unlock()
@@ -172,8 +178,23 @@ func (p *Placer) Reconcile(ctx context.Context) {
 		return
 	}
 
+	rebalStart := time.Now()
 	members := p.raft.Members()
 	p.syncRing(members)
+
+	trigger := ""
+	if p.hadPrevLeader && !sameMemberIDs(p.prevMembers, members) {
+		switch {
+		case len(members) > len(p.prevMembers):
+			trigger = "join"
+		case len(members) < len(p.prevMembers):
+			trigger = "leave"
+		default:
+			trigger = "failover"
+		}
+	} else if !p.hadPrevLeader && len(p.raft.OwnerNodes()) > 0 {
+		trigger = "failover"
+	}
 
 	targets, err := p.targets()
 	if err != nil {
@@ -184,6 +205,34 @@ func (p *Placer) Reconcile(ctx context.Context) {
 	}
 
 	desired := p.ring.Assign(targets)
+	newOwners := make(map[string]string, len(targets))
+	for node, ts := range desired {
+		p.Metrics.RingTargetsAssigned.WithLabelValues(node).Set(float64(len(ts)))
+		for _, t := range ts {
+			newOwners[t] = node
+		}
+	}
+	for oldNode := range p.prevMembers {
+		if _, ok := desired[oldNode]; !ok {
+			p.Metrics.RingTargetsAssigned.DeleteLabelValues(oldNode)
+		}
+	}
+
+	if trigger != "" && p.prevOwners != nil {
+		moved := 0
+		for target, oldOwner := range p.prevOwners {
+			if newOwner, ok := newOwners[target]; !ok || newOwner != oldOwner {
+				moved++
+			}
+		}
+		if moved > 0 {
+			p.Metrics.RingTargetsMoved.WithLabelValues(trigger).Add(float64(moved))
+		}
+	}
+	p.prevMembers = members
+	p.prevOwners = newOwners
+	p.hadPrevLeader = true
+
 	epoch := p.raft.Epoch()
 	if epoch != p.lastEpoch {
 		if p.lastEpoch != 0 {
@@ -259,6 +308,21 @@ func (p *Placer) Reconcile(ctx context.Context) {
 	for _, node := range growing {
 		p.pushTo(ctx, node, members[node], epoch, desired[node])
 	}
+	if trigger != "" {
+		p.Metrics.RebalanceDuration.WithLabelValues(trigger).Observe(time.Since(rebalStart).Seconds())
+	}
+}
+
+func sameMemberIDs(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for id := range a {
+		if _, ok := b[id]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *Placer) pushTo(ctx context.Context, node, raftAddr string, epoch uint64, targets []string) bool {

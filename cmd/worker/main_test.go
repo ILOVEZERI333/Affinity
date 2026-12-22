@@ -3,10 +3,14 @@ package main
 import (
 	"context"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/affinity/distriscrape/internal/metrics"
 	"github.com/affinity/distriscrape/internal/worker"
 )
 
@@ -16,16 +20,34 @@ func TestLoadConfigDefaultsAndOverrides(t *testing.T) {
 	c := loadConfig()
 	if c.NodeID != "scraper-0" || !c.Bootstrap || c.SyncInterval != 30*time.Second ||
 		c.DeadVoterTimeout != worker.DefaultDeadVoterTimeout || len(c.PeerAddrs) != 2 ||
-		c.AdvertiseAddr != "scraper-0.svc:7946" {
+		c.AdvertiseAddr != "scraper-0.svc:7946" || c.MetricsAddr != ":9090" {
 		t.Fatalf("unexpected defaults: %+v", c)
 	}
 
 	t.Setenv("SYNC_INTERVAL", "5m")
 	t.Setenv("DEAD_VOTER_TIMEOUT", "2s")
 	t.Setenv("CLUSTER_ID", "prod")
+	t.Setenv("METRICS_ADDR", ":3104")
 	c = loadConfig()
-	if c.SyncInterval != 5*time.Minute || c.DeadVoterTimeout != 2*time.Second || c.ClusterID != "prod" {
+	if c.SyncInterval != 5*time.Minute || c.DeadVoterTimeout != 2*time.Second || c.ClusterID != "prod" || c.MetricsAddr != ":3104" {
 		t.Fatalf("overrides ignored: %+v", c)
+	}
+}
+
+func TestMetricsServerHandlerServesOnlyMetrics(t *testing.T) {
+	m := metrics.New("prod", "w-0")
+	h := metricsHandler(m.Handler())
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "affinity_") {
+		t.Fatalf("/metrics status=%d body missing affinity_ metrics", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected isolated metrics server to return 404 for /healthz, got %d", rec.Code)
 	}
 }
 

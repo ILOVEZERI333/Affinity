@@ -18,6 +18,7 @@ import (
 	"github.com/hashicorp/raft"
 	raftboltdb "github.com/hashicorp/raft-boltdb/v2"
 
+	"github.com/affinity/distriscrape/internal/metrics"
 	"github.com/affinity/distriscrape/internal/scraper"
 )
 
@@ -62,6 +63,7 @@ type RaftNode struct {
 	logStore *raftboltdb.BoltStore
 
 	deadVoterTimeout time.Duration
+	monitorCtx       context.Context
 	cancelMonitor    context.CancelFunc
 	monitorDone      chan struct{}
 
@@ -163,6 +165,7 @@ func NewRaftNode(cfg RaftNodeConfig) (*RaftNode, error) {
 		fsm:              fsm,
 		logStore:         logStore,
 		deadVoterTimeout: timeout,
+		monitorCtx:       monitorCtx,
 		cancelMonitor:    cancel,
 		monitorDone:      make(chan struct{}),
 		NodeID:           cfg.NodeID,
@@ -325,6 +328,21 @@ func (n *RaftNode) CommitAssignment(node string, epoch uint64, targets []string)
 
 // Stats returns hashicorp/raft's own counters (term, commit_index, ...).
 func (n *RaftNode) Stats() map[string]string { return n.raft.Stats() }
+
+// SetMetrics wires leadership-acquisition tracking into m.
+func (n *RaftNode) SetMetrics(m *metrics.M) {
+	if m == nil {
+		return
+	}
+	ch := n.LeaderCh(n.monitorCtx)
+	go func() {
+		for becameLeader := range ch {
+			if becameLeader {
+				m.RaftLeaderChanges.WithLabelValues(n.NodeID).Inc()
+			}
+		}
+	}()
+}
 
 // LeaderID returns the current leader's node ID, or "" if none is known.
 func (n *RaftNode) LeaderID() string {
