@@ -88,7 +88,7 @@ make docker-build   # operator + worker images
 | Dashboard | Node.js 18.18 or newer (Next 15 minimum; only Node 26 was tested) and npm |
 | Operator on a local cluster | Docker, `kubectl`, [`kind`](https://kind.sigs.k8s.io/) |
 
-Python 3 is only needed for the fake chapter source below. There is no CI config and no linter config in the repo, so `go vet ./...` and `gofmt -l .` are the lint checks.
+Python 3 is only needed for `examples/fake-source.py`, the fake chapter source and webhook receiver used below. There is no CI config and no linter config in the repo, so `go vet ./...` and `gofmt -l .` are the lint checks.
 
 ### Run it locally on kind
 
@@ -134,7 +134,9 @@ Workers are plain processes configured by env vars (`NODE_ID`, `BIND_ADDR`, `API
 Start three workers on one host. `w-0` bootstraps and the others join it. Ports follow the rule above (API port is Raft port plus one).
 
 ```bash
+python3 examples/fake-source.py &     # chapter source and webhook receiver on :9100
 printf 'solo-leveling\nomniscient-reader\ntower-of-god\n' > /tmp/targets.yaml
+rm -rf /tmp/affinity-w0 /tmp/affinity-w1 /tmp/affinity-w2    # start from a clean cluster
 make build
 for i in 0 1 2; do
   NODE_ID=w-$i BOOTSTRAP=$([ $i = 0 ] && echo true || echo false) \
@@ -146,6 +148,7 @@ for i in 0 1 2; do
   sleep 2
 done
 curl localhost:7947/status    # leader, voters, target owners
+curl -X POST localhost:9100/publish    # release chapter 3; each target's owner posts it to /hook
 ```
 
 A target's first poll is a baseline: existing chapters are recorded and nothing is posted. A webhook fires only when a later poll returns a higher chapter number. Kill a worker and its targets move to the survivors within a few handoff rounds.
