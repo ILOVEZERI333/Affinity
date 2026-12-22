@@ -96,7 +96,7 @@ func New(cluster, node string) *M {
 		m.RaftLeaderChanges.WithLabelValues(node).Add(0)
 		m.RingTargetsAssigned.WithLabelValues(node).Set(0)
 	}
-	for _, trigger := range []string{"join", "leave", "failover"} {
+	for _, trigger := range []string{"join", "leave", "failover", "membership_change"} {
 		m.RebalanceDuration.WithLabelValues(trigger)
 		m.RingTargetsMoved.WithLabelValues(trigger).Add(0)
 	}

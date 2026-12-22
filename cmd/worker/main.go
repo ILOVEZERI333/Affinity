@@ -266,6 +266,15 @@ func main() {
 		}
 	}()
 	go func() {
+		select {
+		case err := <-metricsErr:
+			// Do not tear down Raft or scraping if only the optional dedicated
+			// metrics port fails to bind; :8080/metrics remains available.
+			slog.Error("metrics server failed", "action", "serve", "status", "error", "error", err)
+		case <-ctx.Done():
+		}
+	}()
+	go func() {
 		<-ctx.Done()
 		_ = metricsSrv.Close()
 	}()
@@ -282,9 +291,6 @@ func main() {
 	case err := <-healthErr:
 		// Without a probe target Kubernetes would kill the pod anyway; exit visibly.
 		slog.Error("health server failed", "action", "serve", "status", "error", "error", err)
-		exitCode = 1
-	case err := <-metricsErr:
-		slog.Error("metrics server failed", "action", "serve", "status", "error", "error", err)
 		exitCode = 1
 	}
 	slog.Info("worker shutting down", "action", "shutdown", "status", "ok")

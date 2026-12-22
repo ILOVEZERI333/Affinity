@@ -97,10 +97,12 @@ type Placer struct {
 	push     func(ctx context.Context, raftAddr string, req handoffRequest) error
 	interval time.Duration
 
-	pushed        map[string]pushedState // node ID -> last successfully pushed set
-	prevMembers   map[string]string      // member set from the previous reconcile on this leader
-	prevOwners    map[string]string      // target -> owner from the previous reconcile on this leader
-	hadPrevLeader bool
+	pushed         map[string]pushedState // node ID -> last successfully pushed set
+	prevMembers    map[string]string      // member set from the previous reconcile on this leader
+	prevOwners     map[string]string      // target -> owner from the previous reconcile on this leader
+	hadPrevLeader  bool
+	pendingTrigger string    // active rebalance trigger awaiting all handoffs to succeed
+	pendingStart   time.Time // start time of pendingTrigger
 
 	// Metrics is replaced by the worker's shared instruments.
 	Metrics *metrics.M
@@ -167,10 +169,15 @@ func (p *Placer) Reconcile(ctx context.Context) {
 		// Only the leader writes placement. Forget what we pushed so that if we
 		// become leader later we re-send everything instead of trusting stale
 		// bookkeeping.
+		for oldNode := range p.prevMembers {
+			p.Metrics.RingTargetsAssigned.DeleteLabelValues(oldNode)
+		}
 		p.pushed = map[string]pushedState{}
 		p.prevMembers = nil
 		p.prevOwners = nil
 		p.hadPrevLeader = false
+		p.pendingTrigger = ""
+		p.pendingStart = time.Time{}
 		p.mu.Lock()
 		p.handoffs = map[string]HandoffRecord{}
 		p.mu.Unlock()
@@ -190,10 +197,14 @@ func (p *Placer) Reconcile(ctx context.Context) {
 		case len(members) < len(p.prevMembers):
 			trigger = "leave"
 		default:
-			trigger = "failover"
+			trigger = "membership_change"
 		}
 	} else if !p.hadPrevLeader && len(p.raft.OwnerNodes()) > 0 {
 		trigger = "failover"
+	}
+	if trigger != "" {
+		p.pendingTrigger = trigger
+		p.pendingStart = rebalStart
 	}
 
 	targets, err := p.targets()
@@ -218,9 +229,13 @@ func (p *Placer) Reconcile(ctx context.Context) {
 		}
 	}
 
-	if trigger != "" && p.prevOwners != nil {
+	baseline := p.prevOwners
+	if baseline == nil {
+		baseline = p.raft.Owners()
+	}
+	if trigger != "" && len(baseline) > 0 {
 		moved := 0
-		for target, oldOwner := range p.prevOwners {
+		for target, oldOwner := range baseline {
 			if newOwner, ok := newOwners[target]; !ok || newOwner != oldOwner {
 				moved++
 			}
@@ -305,11 +320,16 @@ func (p *Placer) Reconcile(ctx context.Context) {
 	if !allDropped {
 		return
 	}
+	allPushed := true
 	for _, node := range growing {
-		p.pushTo(ctx, node, members[node], epoch, desired[node])
+		if !p.pushTo(ctx, node, members[node], epoch, desired[node]) {
+			allPushed = false
+		}
 	}
-	if trigger != "" {
-		p.Metrics.RebalanceDuration.WithLabelValues(trigger).Observe(time.Since(rebalStart).Seconds())
+	if allPushed && p.pendingTrigger != "" {
+		p.Metrics.RebalanceDuration.WithLabelValues(p.pendingTrigger).Observe(time.Since(p.pendingStart).Seconds())
+		p.pendingTrigger = ""
+		p.pendingStart = time.Time{}
 	}
 }
 

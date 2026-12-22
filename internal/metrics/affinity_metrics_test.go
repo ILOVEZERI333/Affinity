@@ -26,14 +26,22 @@ func TestAffinityMetricsExposedWithBoundedLabelsAndBuckets(t *testing.T) {
 		}
 	}
 
-	// Explicit histogram buckets must match the benchmark plan.
+	// Explicit histogram buckets must match the benchmark plan for each metric independently.
+	lines := strings.Split(body, "\n")
 	for _, hist := range []string{
 		"affinity_rebalance_duration_seconds_bucket",
 		"affinity_webhook_delivery_duration_seconds_bucket",
 	} {
+		prefix := hist + "{"
 		for _, le := range []string{"0.05", "0.1", "0.25", "0.5", "1", "2.5", "5", "10"} {
-			needle := hist + `{`
-			if !strings.Contains(body, needle) || !strings.Contains(body, `le="`+le+`"`) {
+			found := false
+			for _, line := range lines {
+				if strings.HasPrefix(line, prefix) && strings.Contains(line, `le="`+le+`"`) {
+					found = true
+					break
+				}
+			}
+			if !found {
 				t.Errorf("histogram %s missing bucket le=%q", hist, le)
 			}
 		}

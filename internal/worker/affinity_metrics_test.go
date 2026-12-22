@@ -130,3 +130,48 @@ func TestPlacerRecordsRebalanceAssignedAndMovedMetrics(t *testing.T) {
 		t.Fatalf("rebalance duration count for leave = %d, want 1", rebalLeave)
 	}
 }
+
+func TestPlacerUsesRaftOwnersBaselineOnFailoverAndDeletesGaugesOnLoss(t *testing.T) {
+	n := startNode(t, "w-0", freePorts(t, 1)[0], t.TempDir(), true)
+	t.Cleanup(n.stop)
+	eventually(t, 10*time.Second, "w-0 leader", n.raft.IsLeader)
+
+	targets := []string{"a", "b", "c"}
+	// Seed replicated ownership claiming departed node "w-old" owns all targets.
+	if err := n.raft.CommitAssignment("w-old", n.raft.Epoch(), targets); err != nil {
+		t.Fatal(err)
+	}
+
+	m := metrics.New("test", "w-0")
+	p := NewPlacer(n.raft, n.ring, func() ([]string, error) { return targets, nil })
+	p.Metrics = m
+	p.push = func(context.Context, string, handoffRequest) error { return nil }
+
+	// First reconcile on a fresh leader uses replicated Owners() as baseline.
+	p.Reconcile(context.Background())
+	movedFailover, _, _ := gatherMetricValue(t, m, "affinity_ring_targets_moved_total", map[string]string{"reason": "failover"})
+	if movedFailover != float64(len(targets)) {
+		t.Fatalf("failover moved = %v, want %d", movedFailover, len(targets))
+	}
+
+	// Simulate an equal-count membership swap (1 joined, 1 left -> same length).
+	p.prevMembers = map[string]string{"w-old": "127.0.0.1:9999"}
+	p.Reconcile(context.Background())
+	_, _, rebalSwap := gatherMetricValue(t, m, "affinity_rebalance_duration_seconds", map[string]string{"trigger": "membership_change"})
+	if rebalSwap != 1 {
+		t.Fatalf("rebalance duration count for membership_change = %d, want 1", rebalSwap)
+	}
+
+	// Shutdown removes leadership; Reconcile clears tracked assignment gauges.
+	n.stop()
+	p.Reconcile(context.Background())
+	fams, err := m.Registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fam := range fams {
+		if fam.GetName() == "affinity_ring_targets_assigned" && len(fam.GetMetric()) != 0 {
+			t.Fatalf("expected assignment gauge series deleted on leadership loss, got %d", len(fam.GetMetric()))
+		}
+	}
+}

@@ -224,9 +224,15 @@ func TestBenchmarkDownstreamFailureInjection(t *testing.T) {
 	_, _, timeoutCount := gatherMetricValue(t, m, "affinity_webhook_delivery_duration_seconds", map[string]string{"status_class": "timeout"})
 	retried, _, _ := gatherMetricValue(t, m, "affinity_webhook_events_total", map[string]string{"outcome": "retried"})
 	delivered, _, _ := gatherMetricValue(t, m, "affinity_webhook_events_total", map[string]string{"outcome": "delivered"})
-	t.Logf("Test C | timeout_hist_count=%d | retried=%v | delivered=%v", timeoutCount, retried, delivered)
+	pending := e.Outbox.(*scraper.LocalOutbox).Pending()
+	hw, ok := e.Outbox.HighWater("solo")
+	t.Logf("Test C | timeout_hist_count=%d | retried=%v | delivered=%v | pending=%d | high_water=%v", timeoutCount, retried, delivered, len(pending), hw)
 	if timeoutCount < 1 || retried < 1 || delivered < 1 {
 		t.Fatalf("expected timeout>=1 retried>=1 delivered>=1, got timeout=%d retried=%v delivered=%v",
 			timeoutCount, retried, delivered)
+	}
+	if len(pending) != 0 || !ok || hw != 2 {
+		t.Fatalf("expected recovered outbox ack (pending=0, high_water=2), got pending=%d ok=%v high_water=%v",
+			len(pending), ok, hw)
 	}
 }
