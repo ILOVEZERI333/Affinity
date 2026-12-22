@@ -80,6 +80,16 @@ make test
 make docker-build   # operator + worker images
 ```
 
+### Prerequisites
+
+| Goal | Install |
+| --- | --- |
+| Build, test, run workers without Kubernetes | Go 1.26 or newer (`go.mod` says `go 1.26.0`), `make` |
+| Dashboard | Node.js 18.18 or newer (Next 15 minimum; only Node 26 was tested) and npm |
+| Operator on a local cluster | Docker, `kubectl`, [`kind`](https://kind.sigs.k8s.io/) |
+
+Python 3 is only needed for `examples/fake-source.py`, the fake chapter source and webhook receiver used below. There is no CI config and no linter config in the repo, so `go vet ./...` and `gofmt -l .` are the lint checks.
+
 ### Run it locally on kind
 
 Requires `docker`, `kubectl` and `kind`.
@@ -117,4 +127,37 @@ Workers are plain processes configured by env vars (`NODE_ID`, `BIND_ADDR`, `API
 ```json
 [{"number": 12.5, "title": "Chapter 12.5", "url": "https://example.com/solo-leveling/12.5"},
  {"number": "13", "title": "Chapter 13", "url": "https://example.com/solo-leveling/13"}]
+```
+
+### Try the cluster and dashboard on one machine
+
+Start three workers on one host. `w-0` bootstraps and the others join it. Ports follow the rule above (API port is Raft port plus one).
+
+```bash
+python3 examples/fake-source.py &     # chapter source and webhook receiver on :9100
+printf 'solo-leveling\nomniscient-reader\ntower-of-god\n' > /tmp/targets.yaml
+rm -rf /tmp/affinity-w0 /tmp/affinity-w1 /tmp/affinity-w2    # start from a clean cluster
+make build
+for i in 0 1 2; do
+  NODE_ID=w-$i BOOTSTRAP=$([ $i = 0 ] && echo true || echo false) \
+  BIND_ADDR=127.0.0.1:$((7946+i*10)) API_BIND_ADDR=127.0.0.1:$((7947+i*10)) \
+  HEALTH_ADDR=127.0.0.1:$((8080+i)) PEER_ADDRS=localhost:7946 \
+  DATA_DIR=/tmp/affinity-w$i TARGETS_FILE=/tmp/targets.yaml SYNC_INTERVAL=3s \
+  SOURCE_URL='http://127.0.0.1:9100/{target}' WEBHOOK_URL=http://127.0.0.1:9100/hook \
+  LOG_FORMAT=text ./bin/worker &
+  sleep 2
+done
+curl localhost:7947/status    # leader, voters, target owners
+curl -X POST localhost:9100/publish    # release chapter 3; each target's owner posts it to /hook
+```
+
+A target's first poll is a baseline: existing chapters are recorded and nothing is posted. A webhook fires only when a later poll returns a higher chapter number. Kill a worker and its targets move to the survivors within a few handoff rounds.
+
+The dashboard reads those `/status` endpoints:
+
+```bash
+cd dashboard
+npm ci
+npm test && npm run build
+WORKER_STATUS_URLS=http://localhost:7947/status,http://localhost:7957/status PORT=3100 npm start
 ```
