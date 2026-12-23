@@ -36,6 +36,7 @@ type Chapter struct {
 	Number string
 	URL    string
 	Title  string
+	Series string // display name; empty means Target is already one
 	Seen   time.Time
 }
 
@@ -296,15 +297,20 @@ func (e *Engine) ack(ctx context.Context, ch Chapter) (err error) {
 
 // FetchTarget performs the network request for one target and returns the raw
 // response body. It does no interpretation; that is ParseChapters' job.
+// A target that is itself a link is fetched directly, without SourceURL.
 func (e *Engine) FetchTarget(ctx context.Context, target string) ([]byte, error) {
-	if e.SourceURL == "" {
-		return nil, ErrNoSource
+	u := target
+	if !isLink(target) {
+		if e.SourceURL == "" {
+			return nil, ErrNoSource
+		}
+		u = strings.ReplaceAll(e.SourceURL, TargetPlaceholder, url.PathEscape(target))
 	}
-	u := strings.ReplaceAll(e.SourceURL, TargetPlaceholder, url.PathEscape(target))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set("User-Agent", userAgent)
 	resp, err := e.HTTPClient.Do(req)
 	if err != nil {
 		return nil, err
@@ -326,6 +332,9 @@ type sourceChapter struct {
 // is pure (no network), so it is unit tested directly. Entries whose number is
 // not numeric are skipped rather than failing the whole page.
 func (e *Engine) ParseChapters(target string, body []byte) ([]Chapter, error) {
+	if isLink(target) {
+		return parseSeriesPage(target, body)
+	}
 	var raw []sourceChapter
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil, fmt.Errorf("decode chapter list: %w", err)
@@ -394,7 +403,11 @@ func (e *Engine) PostToWebhook(ctx context.Context, ch Chapter) error {
 	if e.WebhookURL == "" {
 		return errors.New("no webhook URL configured")
 	}
-	title := fmt.Sprintf("%s — Chapter %s", ch.Target, ch.Number)
+	name := ch.Series
+	if name == "" {
+		name = ch.Target
+	}
+	title := fmt.Sprintf("%s — Chapter %s", name, ch.Number)
 	if ch.Title != "" {
 		title += ": " + ch.Title
 	}

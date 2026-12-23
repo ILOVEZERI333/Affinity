@@ -114,6 +114,14 @@ func desiredService(scraper *infrav1.DistributedScraper) *corev1.Service {
 	}
 }
 
+// webhookEnv sets WEBHOOK_URL from the referenced Secret when there is one.
+func webhookEnv(scraper *infrav1.DistributedScraper) corev1.EnvVar {
+	if ref := scraper.Spec.WebhookSecretRef; ref != nil {
+		return corev1.EnvVar{Name: "WEBHOOK_URL", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: ref.DeepCopy()}}
+	}
+	return corev1.EnvVar{Name: "WEBHOOK_URL", Value: scraper.Spec.WebhookDestination}
+}
+
 func desiredStatefulSet(scraper *infrav1.DistributedScraper) *appsv1.StatefulSet {
 	name := workersResourceName(scraper)
 	syncInterval := scraper.Spec.SyncInterval
@@ -174,7 +182,7 @@ func desiredStatefulSet(scraper *infrav1.DistributedScraper) *appsv1.StatefulSet
 								{Name: "DATA_DIR", Value: raftDataMountPath},
 								{Name: "TARGETS_FILE", Value: targetsMountPath + "/" + targetsConfigKey},
 								{Name: "SYNC_INTERVAL", Value: syncInterval},
-								{Name: "WEBHOOK_URL", Value: scraper.Spec.WebhookDestination},
+								webhookEnv(scraper),
 								{Name: "PEER_ADDRS", Value: strings.Join(peerAddresses(scraper), ",")},
 							},
 							// Process-level liveness only (see worker.LivenessHandler):

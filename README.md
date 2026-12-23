@@ -116,7 +116,31 @@ kubectl patch distributedscraper manhwa-tracker --type merge -p '{"spec":{"worke
 kind delete cluster --name affinity   # clean up
 ```
 
-The example's `webhookDestination` is a placeholder and no chapter source is configured, so workers will log `poll failed`. The operator-managed worker template has no supported way to set `SOURCE_URL`, so setting `webhookDestination` alone will not enable polling, and hand-editing the StatefulSet is overwritten on the next reconcile. The CRD and RBAC manifests in `config/` are generated with controller-gen from the markers in `api/` and `internal/controller/`.
+### Track series by link
+
+An entry in `targetList` can be a link to a series page, which workers fetch directly. A page is readable if it embeds Comix's page data or a schema.org `BookSeries` block (Rinko Comics does). Comix pages only name the newest chapter, so several releases between two polls arrive as one notification. If a site moves domains, update the link; the series is then baselined again.
+
+Keep the Discord webhook URL in a Secret instead of the resource:
+
+```bash
+read -rs HOOK   # paste the webhook URL, then Enter
+kubectl create secret generic discord-webhook --from-literal=url="$HOOK"
+```
+
+```yaml
+spec:
+  targetList:
+    - https://rinkocomics.com/comic/job-change-log/
+  workerNodes: 3
+  syncInterval: "15m"
+  webhookSecretRef:
+    name: discord-webhook
+    key: url
+```
+
+Workers read the Secret at startup, so after changing it run `kubectl delete pod -l app.kubernetes.io/instance=<name>` (`kubectl rollout restart` does not work: the operator reverts it). The first poll happens one `syncInterval` after start and only records existing chapters.
+
+The example's `webhookDestination` is a placeholder and its targets are IDs rather than links, so without `SOURCE_URL` its workers will log `poll failed`. The operator-managed worker template has no supported way to set `SOURCE_URL`, and hand-editing the StatefulSet is overwritten on the next reconcile; use series links on Kubernetes. The CRD and RBAC manifests in `config/` are generated with controller-gen from the markers in `api/` and `internal/controller/`.
 
 ### Run workers without Kubernetes
 
