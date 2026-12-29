@@ -1,12 +1,15 @@
 package v1
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // DistributedScraperSpec defines the desired state of DistributedScraper.
+// +kubebuilder:validation:XValidation:rule="has(self.webhookDestination) || has(self.webhookSecretRef)",message="set webhookDestination or webhookSecretRef"
 type DistributedScraperSpec struct {
-	// TargetList is the set of manga/manhwa identifiers to track.
+	// TargetList is the set of series to track: links to series pages, or
+	// identifiers for a worker configured with SOURCE_URL.
 	// +kubebuilder:validation:MinItems=1
 	TargetList []string `json:"targetList"`
 
@@ -21,7 +24,13 @@ type DistributedScraperSpec struct {
 	SyncInterval string `json:"syncInterval,omitempty"`
 
 	// WebhookDestination is the Discord webhook URL new chapters are posted to.
-	WebhookDestination string `json:"webhookDestination"`
+	// +optional
+	WebhookDestination string `json:"webhookDestination,omitempty"`
+
+	// WebhookSecretRef reads the webhook URL from a Secret in the same
+	// namespace, keeping it out of this resource. It wins over WebhookDestination.
+	// +optional
+	WebhookSecretRef *corev1.SecretKeySelector `json:"webhookSecretRef,omitempty"`
 }
 
 // ClusterPhase describes the lifecycle phase of the worker cluster.

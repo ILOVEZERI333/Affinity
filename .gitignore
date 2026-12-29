@@ -34,3 +34,6 @@ go.work.sum
 # Local build output and tooling
 bin/
 .workmux.yaml
+
+# Personal deployment files
+local/

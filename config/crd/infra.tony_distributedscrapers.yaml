@@ -57,8 +57,9 @@ spec:
                   expressed as a Go duration string (e.g. "30s", "5m").
                 type: string
               targetList:
-                description: TargetList is the set of manga/manhwa identifiers to
-                  track.
+                description: |-
+                  TargetList is the set of series to track: links to series pages, or
+                  identifiers for a worker configured with SOURCE_URL.
                 items:
                   type: string
                 minItems: 1
@@ -67,6 +68,31 @@ spec:
                 description: WebhookDestination is the Discord webhook URL new chapters
                   are posted to.
                 type: string
+              webhookSecretRef:
+                description: |-
+                  WebhookSecretRef reads the webhook URL from a Secret in the same
+                  namespace, keeping it out of this resource. It wins over WebhookDestination.
+                properties:
+                  key:
+                    description: The key of the secret to select from.  Must be a
+                      valid secret key.
+                    type: string
+                  name:
+                    default: ""
+                    description: |-
+                      Name of the referent.
+                      This field is effectively required, but due to backwards compatibility is
+                      allowed to be empty. Instances of this type with an empty value here are
+                      almost certainly wrong.
+                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                    type: string
+                  optional:
+                    description: Specify whether the Secret or its key must be defined
+                    type: boolean
+                required:
+                - key
+                type: object
+                x-kubernetes-map-type: atomic
               workerNodes:
                 default: 1
                 description: WorkerNodes is the desired size of the worker StatefulSet.
@@ -75,9 +101,11 @@ spec:
                 type: integer
             required:
             - targetList
-            - webhookDestination
             - workerNodes
             type: object
+            x-kubernetes-validations:
+            - message: set webhookDestination or webhookSecretRef
+              rule: has(self.webhookDestination) || has(self.webhookSecretRef)
           status:
             description: DistributedScraperStatus defines the observed state of DistributedScraper.
             properties:
