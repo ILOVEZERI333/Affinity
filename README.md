@@ -74,6 +74,20 @@ Workers are not dumb containers. They form a clustered backend with shared state
 
 ## Quick start
 
+With Docker running and [`kind`](https://kind.sigs.k8s.io/) and `kubectl` installed, one command builds everything on a local cluster and shows a chapter being delivered. No Discord account needed.
+
+```bash
+./scripts/start.sh          # macOS, Linux, Git Bash
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\start.ps1   # Windows
+```
+
+Add `test` to send three fake chapters to your own channel, or `discord` to post real updates to your own server: in Discord, open a channel's **Edit Channel > Integrations > Webhooks**, copy the URL, and paste it when asked. The series come from `local/affinity.yaml`, which the script creates on first run. Add `stop` to delete the cluster and everything in it.
+
+### Build and test
+
 ```bash
 make build          # bin/operator, bin/worker
 make test
