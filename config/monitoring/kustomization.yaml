@@ -1,0 +1,15 @@
+# Prometheus and Grafana for a local cluster: kubectl apply -k config/monitoring
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: monitoring
+resources:
+  - namespace.yaml
+  - prometheus.yaml
+  - grafana.yaml
+configMapGenerator:
+  - name: prometheus-config
+    files: [prometheus.yml, alerts.yml]
+  - name: grafana-provisioning
+    files: [datasource.yml, dashboards.yml]
+  - name: grafana-dashboards
+    files: [affinity.json]
