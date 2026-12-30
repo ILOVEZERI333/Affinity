@@ -2,10 +2,11 @@
 """Fake chapter source and webhook receiver for trying Affinity locally.
 
   GET  /<target>   chapter list for SOURCE_URL='http://127.0.0.1:9100/{target}'
+  GET  /series/<n> the same chapters as a series page (a link target)
   POST /publish    release the next chapter for every target
   POST /hook       WEBHOOK_URL target; prints each delivery to stdout
 
-Usage: python3 examples/fake-source.py [port]   (default 9100)
+Usage: python3 examples/fake-source.py [port] [host]   (default 9100 127.0.0.1)
 """
 import json
 import sys
@@ -30,6 +31,18 @@ class Handler(BaseHTTPRequestHandler):
             {"number": n, "title": f"Chapter {n}", "url": f"https://example.com/{target}/{n}"}
             for n in range(1, latest + 1)
         ]
+        if self.path.startswith("/series/"):
+            page = {
+                "@type": "BookSeries",
+                "name": target.replace("-", " ").title(),
+                "hasPart": [
+                    {"name": c["title"], "url": c["url"], "position": c["number"]}
+                    for c in chapters
+                ],
+            }
+            html = f'<script type="application/ld+json">{json.dumps(page)}</script>'
+            self.reply(200, html.encode(), "text/html")
+            return
         self.reply(200, json.dumps(chapters).encode())
 
     def do_POST(self):
@@ -47,4 +60,5 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 9100
-    HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    host = sys.argv[2] if len(sys.argv) > 2 else "127.0.0.1"
+    HTTPServer((host, port), Handler).serve_forever()

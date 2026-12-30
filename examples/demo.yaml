@@ -1,0 +1,48 @@
+# Self-contained demo used by scripts/start: a fake series site and webhook
+# receiver (examples/fake-source.py, loaded into the fake-source ConfigMap by the
+# script) and a DistributedScraper pointed at it. Chapters never leave the cluster.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fake-source
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: fake-source}
+  template:
+    metadata:
+      labels: {app: fake-source}
+    spec:
+      containers:
+        - name: fake-source
+          image: python:3-alpine
+          command: ["python", "/app/fake-source.py", "9100", "0.0.0.0"]
+          readinessProbe:
+            tcpSocket: {port: 9100}
+          volumeMounts:
+            - {name: app, mountPath: /app}
+      volumes:
+        - name: app
+          configMap: {name: fake-source}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fake-source
+spec:
+  selector: {app: fake-source}
+  ports:
+    - {port: 9100, targetPort: 9100}
+---
+apiVersion: infra.tony/v1
+kind: DistributedScraper
+metadata:
+  name: demo
+spec:
+  targetList:
+    - http://fake-source:9100/series/solo-leveling
+    - http://fake-source:9100/series/omniscient-reader
+    - http://fake-source:9100/series/tower-of-god
+  workerNodes: 3
+  syncInterval: "10s"
+  webhookDestination: "http://fake-source:9100/hook"
