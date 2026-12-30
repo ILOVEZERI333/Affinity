@@ -2,8 +2,9 @@
 #   start.ps1 [demo]     fake series site, shows a delivery end to end (default)
 #   start.ps1 test       three fake chapters to your Discord webhook
 #   start.ps1 discord    your series (local\affinity.yaml) to your Discord webhook
+#   start.ps1 graphs     open the Grafana dashboard
 #   start.ps1 stop       delete the cluster
-param([ValidateSet('demo', 'test', 'discord', 'stop')][string]$Mode = 'demo')
+param([ValidateSet('demo', 'test', 'discord', 'graphs', 'stop')][string]$Mode = 'demo')
 
 # Not 'Stop': Windows PowerShell turns a native tool's stderr into errors.
 $ErrorActionPreference = 'Continue'
@@ -28,7 +29,48 @@ foreach ($tool in 'docker', 'kind', 'kubectl') {
 docker info *> $null
 if ($LASTEXITCODE -ne 0) { Die 'Docker is not running' }
 
-if ($Mode -eq 'stop') { kind delete cluster --name $cluster; exit $LASTEXITCODE }
+$pidFile = 'local/graphs.pid'
+$url = 'http://localhost:3000/d/affinity'
+
+# Ours only if it serves the Affinity dashboard, not just anything on port 3000.
+function Test-Grafana {
+  try { $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 http://localhost:3000/api/dashboards/uid/affinity; $true }
+  catch { $false }
+}
+
+function Stop-Forward {
+  if (-not (Test-Path $pidFile)) { return }
+  # The number may belong to another program by now.
+  Get-Process -Id (Get-Content $pidFile) -ErrorAction SilentlyContinue |
+    Where-Object ProcessName -eq 'kubectl' | Stop-Process
+  Remove-Item $pidFile
+}
+
+# Keeps a port-forward running after the script exits, then opens the browser.
+# It never fails the script: the tracker does not depend on it.
+function Open-Graphs {
+  if (-not (Test-Grafana)) {
+    Stop-Forward
+    New-Item -ItemType Directory -Force local | Out-Null
+    kubectl --context "kind-$cluster" -n monitoring rollout status deploy/grafana --timeout=180s
+    if ($LASTEXITCODE -eq 0) {
+      $forward = Start-Process kubectl -WindowStyle Hidden -PassThru -ArgumentList `
+        "--context kind-$cluster -n monitoring port-forward svc/grafana 3000"
+      Set-Content -Encoding ascii $pidFile $forward.Id
+      $end = (Get-Date).AddSeconds(30)
+      while (-not (Test-Grafana) -and (Get-Date) -lt $end) { Start-Sleep 1 }
+    }
+  }
+  if (-not (Test-Grafana)) {
+    Write-Host 'Could not open the graphs (is port 3000 in use?). Try: kubectl -n monitoring port-forward svc/grafana 3000'
+    return
+  }
+  Write-Host "Graphs: $url"
+  try { Start-Process $url } catch { Write-Host 'Open that address in your browser.' }
+}
+
+if ($Mode -eq 'graphs') { Open-Graphs; exit 0 }
+if ($Mode -eq 'stop') { Stop-Forward; kind delete cluster --name $cluster; exit $LASTEXITCODE }
 
 Step 'Building images (a few minutes the first time)'
 docker build -q -f Dockerfile.operator -t distriscrape-operator:latest .; Assert-Ok
@@ -48,6 +90,7 @@ Invoke-Kube apply -k config/rbac
 Invoke-Kube apply -k config/manager
 Invoke-Kube rollout restart deploy/affinity-operator  # pick up a rebuilt image
 Invoke-Kube rollout status deploy/affinity-operator --timeout=180s
+Invoke-Kube apply -k config/monitoring  # Prometheus and Grafana
 
 # Delivery lines printed by the fake webhook receiver.
 function Get-Hooks { @(Invoke-Kube logs deploy/fake-source --tail=-1 | Select-String '"embeds"') }
@@ -114,6 +157,7 @@ if ($Mode -in 'demo', 'test') {
   Step 'Delivered to the webhook'
   Get-Hooks | ForEach-Object { $_.Line }
   Write-Host "`nThe demo is still running. Look around with: kubectl get distributedscraper,pods"
+  Open-Graphs
   Write-Host 'Clean up with: scripts\start.ps1 stop'
   exit 0
 }
@@ -141,3 +185,4 @@ Write-Host "`nRunning. The first check is one syncInterval from now and posts no
 Write-Host 'you get a message when a newer chapter appears, while this machine and Docker stay on.'
 Write-Host 'Check on it: kubectl logs -l app.kubernetes.io/instance=my-series --tail=50 --prefix'
 Write-Host 'New webhook: kubectl delete secret discord-webhook, then run this again.'
+Write-Host 'Graphs: scripts\start.ps1 graphs'

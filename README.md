@@ -86,6 +86,27 @@ powershell -ExecutionPolicy Bypass -File scripts\start.ps1   # Windows
 
 Add `test` to send three fake chapters to your own channel, or `discord` to post real updates to your own server: in Discord, open a channel's **Edit Channel > Integrations > Webhooks**, copy the URL, and paste it when asked. The series come from `local/affinity.yaml`, which the script creates on first run. Add `stop` to delete the cluster and everything in it.
 
+### Monitoring
+
+The start script also installs Prometheus and Grafana (`config/monitoring/`). The demo opens the dashboard when it finishes, and `start.sh graphs` (or `start.ps1 graphs`) opens it any time. It runs a port-forward in the background until `stop`.
+
+With your own cluster, run `kubectl apply -k config/monitoring`, then:
+
+```bash
+kubectl -n monitoring port-forward svc/grafana 3000       # dashboard: http://localhost:3000
+kubectl -n monitoring port-forward svc/prometheus 9090    # alerts: http://localhost:9090/alerts
+```
+
+The dashboard shows leadership, targets per worker, rebalances and webhook delivery. To watch targets move, scale the workers:
+
+```bash
+kubectl patch distributedscraper my-series --type merge -p '{"spec":{"workerNodes":5}}'   # or demo
+```
+
+Alerts cover unreachable or missing workers, a leader count other than one, unowned targets and repeated webhook failures. They show in Prometheus but are not sent anywhere. Metric history is lost when the Prometheus pod restarts. Grafana is read-only without a login, so do not expose its Service outside the cluster.
+
+![Grafana dashboard while scaling from 3 to 5 workers](docs/images/grafana.png)
+
 ### Build and test
 
 ```bash
@@ -179,7 +200,7 @@ make build
 for i in 0 1 2; do
   NODE_ID=w-$i BOOTSTRAP=$([ $i = 0 ] && echo true || echo false) \
   BIND_ADDR=127.0.0.1:$((7946+i*10)) API_BIND_ADDR=127.0.0.1:$((7947+i*10)) \
-  HEALTH_ADDR=127.0.0.1:$((8080+i)) PEER_ADDRS=localhost:7946 \
+  HEALTH_ADDR=127.0.0.1:$((8080+i)) METRICS_ADDR=127.0.0.1:$((9200+i)) PEER_ADDRS=localhost:7946 \
   DATA_DIR=/tmp/affinity-w$i TARGETS_FILE=/tmp/targets.yaml SYNC_INTERVAL=3s \
   SOURCE_URL='http://127.0.0.1:9100/{target}' WEBHOOK_URL=http://127.0.0.1:9100/hook \
   LOG_FORMAT=text ./bin/worker &

@@ -1,0 +1,27 @@
+groups:
+  - name: affinity
+    rules:
+      - alert: WorkerUnreachable
+        expr: up{job="affinity-workers"} == 0
+        for: 1m
+        annotations:
+          summary: "Worker {{ $labels.pod }} cannot be scraped"
+      - alert: NoWorkers
+        expr: absent(up{job="affinity-workers"})
+        for: 1m
+        annotations:
+          summary: No worker pods were found
+      - alert: LeaderCount
+        expr: sum by (cluster) (distriscrape_raft_is_leader) != 1
+        for: 30s
+        annotations:
+          summary: "{{ $labels.cluster }} has {{ $value }} leaders, not 1"
+      - alert: UnownedTargets
+        expr: max by (cluster) (distriscrape_unowned_targets) > 0
+        for: 1m
+        annotations:
+          summary: "{{ $labels.cluster }} has {{ $value }} targets with no owner"
+      - alert: WebhookFailing
+        expr: sum by (cluster) (increase(distriscrape_webhook_failures_total[1h])) > 2
+        annotations:
+          summary: "{{ $labels.cluster }} keeps failing to post to its webhook"
